@@ -52,6 +52,7 @@
 #define SETUP_CODE "46637726"  // HomeKit Setup Code (only for reference, has to be changed during WiFi Configuration or from WebUI)
 #define OTA_PWD "homespan-ota" //custom password for ota
 #define DEVICE_NAME "HK-{MAC}" //Device name
+#define DEVICE_MANUFACTURER "Bell-Towne Technologies" // Manufacturer shown in HomeKit / Home Assistant
 #define HOMEKEY_ALWAYS_UNLOCK 0 // Flag indicating if a successful Homekey authentication should always set and publish the unlock state
 #define HOMEKEY_ALWAYS_LOCK 0  // Flag indicating if a successful Homekey authentication should always set and publish the lock state
 #ifdef CONFIG_IDF_TARGET_ESP32C6
