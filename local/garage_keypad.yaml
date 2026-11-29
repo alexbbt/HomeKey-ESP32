@@ -1,0 +1,107 @@
+# Garage Keypad (HomeKey-ESP32) → Athom garage door opener.
+#
+# Auth events publish to ESP_B7246CE6/homekey/auth with method homekey|keypad
+# (and optional operator). cover.toggle matches a wall-button press: open,
+# stop while opening, close, or stop while closing.
+#
+# Clear ('*') with an empty PIN buffer publishes method: clear.
+# Aladdin only sees Athom's momentary wall-button pulse; if the door was
+# stopped while opening, one close pulse can resume opening. script.garage_force_close
+# pulses, waits for closed, and pulses again if still open.
+garage_keypad:
+  script:
+    garage_force_close:
+      alias: "Garage: Force close"
+      description: >
+        Close cover.garage_door even when Aladdin would resume opening after a
+        mid-travel stop. Sends close, waits for closed, and if still open sends
+        close again (after a full-open resume that usually finishes first).
+      mode: restart
+      sequence:
+        - condition: not
+          conditions:
+            - condition: state
+              entity_id: cover.garage_door
+              state: closed
+        - action: cover.close_cover
+          target:
+            entity_id: cover.garage_door
+        - wait_for_trigger:
+            - trigger: state
+              entity_id: cover.garage_door
+              to: closed
+          timeout:
+            seconds: 20
+          continue_on_timeout: true
+        - condition: not
+          conditions:
+            - condition: state
+              entity_id: cover.garage_door
+              state: closed
+        - delay:
+            seconds: 1
+        - action: cover.close_cover
+          target:
+            entity_id: cover.garage_door
+        - wait_for_trigger:
+            - trigger: state
+              entity_id: cover.garage_door
+              to: closed
+          timeout:
+            seconds: 25
+          continue_on_timeout: true
+        - action: system_log.write
+          data:
+            level: info
+            message: >
+              garage_force_close finished; cover.garage_door is
+              {{ states('cover.garage_door') }}
+
+  automation:
+    - id: garage_keypad_unlock_toggle_door
+      alias: "Garage Keypad: Toggle door on unlock"
+      description: >
+        On successful Home Key or PIN auth at the garage keypad, toggle
+        cover.garage_door (open / stop / close / stop). Ignores raw NFC tag
+        UID publishes on the same topic. Does not run on Apple Home app
+        remote unlock — only local auth events.
+      mode: single
+      max_exceeded: silent
+      triggers:
+        - trigger: mqtt
+          topic: ESP_B7246CE6/homekey/auth
+      conditions:
+        - condition: template
+          value_template: "{{ trigger.payload_json.method in ['homekey', 'keypad'] }}"
+      actions:
+        - action: cover.toggle
+          target:
+            entity_id: cover.garage_door
+        - action: system_log.write
+          data:
+            level: info
+            message: >
+              Garage keypad unlock ({{ trigger.payload_json.method }}{% if
+              trigger.payload_json.operator is defined %},
+              {{ trigger.payload_json.operator }}{% endif %}) → cover.toggle
+              cover.garage_door
+
+    - id: garage_keypad_clear_close_door
+      alias: "Garage Keypad: Close door on clear"
+      description: >
+        When '*' is pressed with no PIN digits buffered, run garage_force_close
+        so a door stopped mid-open is still driven shut.
+      mode: single
+      max_exceeded: silent
+      triggers:
+        - trigger: mqtt
+          topic: ESP_B7246CE6/homekey/auth
+      conditions:
+        - condition: template
+          value_template: "{{ trigger.payload_json.method == 'clear' }}"
+      actions:
+        - action: script.garage_force_close
+        - action: system_log.write
+          data:
+            level: info
+            message: "Garage keypad clear (*) → script.garage_force_close"

@@ -13,3 +13,8 @@ gha-creds-*.json
 docs/public
 .direnv/
 build-*/
+
+.DS_Store
+local/backup/
+local/**/.venv/
+local/wiring-guide/.venv/
