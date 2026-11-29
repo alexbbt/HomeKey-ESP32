@@ -93,6 +93,11 @@ private:
     void publishKeypadAuth(uint16_t accessCodeId);
 
     /**
+      * @brief Publishes a keypad clear-key action (`method: clear`) on the Home Key topic.
+      */
+    void publishKeypadClear();
+
+    /**
       * @brief Publishes a generic (non-HomeKey) NFC tag scan event.
       * @param uid Pointer to the UID byte array.
       * @param uidLen Length of the UID.
@@ -109,6 +114,10 @@ private:
     // --- Publishing Logic ---
     void publishHassDiscovery();
     void publishMqttStatus(bool connected, MqttErrorCode errorCode, const std::string& errorMessage = "");
+    /** Retained last-operator state topic, derived from LWT (`…/status` → `…/operator`). */
+    std::string operatorTopic() const;
+    /** Publish retained operator name for HA sensor (empty → "Unknown"). */
+    void publishOperator(const std::string& operatorName);
 
     // --- SSL/TLS Configuration ---
     bool configureSSL(esp_mqtt_client_config_t& mqtt_cfg);
@@ -131,6 +140,7 @@ private:
     AppEventLoop::SubscriptionHandle m_alt_action;
     AppEventLoop::SubscriptionHandle m_nfc_event;
     AppEventLoop::SubscriptionHandle m_keypad_auth;
+    AppEventLoop::SubscriptionHandle m_keypad_clear;
 
     // Status tracking (replaces event-based status publishing)
     MqttErrorCode m_lastErrorCode = MqttErrorCode::NONE;

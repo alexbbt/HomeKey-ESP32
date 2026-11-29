@@ -49,4 +49,5 @@ enum {
     KEYPAD_DOORBELL,
     KEYPAD_KEY_PRESSED, // any recognized key; used for press acknowledgement feedback
     KEYPAD_AUTH_SUCCESS, // payload: EventKeypadAuth (access code identifier)
+    KEYPAD_CLEAR_PRESSED, // '*' with empty buffer — intentional clear/close action
 };

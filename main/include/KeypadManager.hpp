@@ -17,7 +17,8 @@
  *
  * Scans a key matrix (5x3 with doorbell row, or 4x4 with A-D), buffers entered
  * digits, and reports completed codes (submit key '#') or doorbell presses
- * through callbacks. The '*' key clears the buffer, and entry times out after
+ * through callbacks. The '*' key clears the buffer (or fires KEYPAD_CLEAR_PRESSED
+ * when the buffer is already empty), and entry times out after
  * CODE_ENTRY_TIMEOUT_US of inactivity.
  */
 class KeypadManager {

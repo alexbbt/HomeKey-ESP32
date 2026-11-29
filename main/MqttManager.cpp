@@ -133,6 +133,11 @@ bool MqttManager::begin(std::string deviceID) {
       if(ec) { ESP_LOGE(TAG, "Failed to deserialize keypad auth event: %s", ec.message().c_str()); return; }
       publishKeypadAuth(s.accessCodeId);
     });
+    m_keypad_clear = AppEventLoop::subscribe(KEYPAD_EVENT, KEYPAD_CLEAR_PRESSED, [&](const uint8_t* data, size_t size){
+      (void)data;
+      (void)size;
+      publishKeypadClear();
+    });
     this->deviceID = deviceID;
 
     esp_mqtt_client_config_t mqtt_cfg = {};
@@ -483,6 +488,20 @@ void MqttManager::publishLockState(const int currentState, const int targetState
  *
  * Person identity is `issuerId` only (endpoint / device id is omitted).
  */
+std::string MqttManager::operatorTopic() const {
+    const std::string &lwt = m_mqttConfig.lwtTopic;
+    constexpr const char *kStatus = "/status";
+    if (lwt.size() >= 7 && lwt.compare(lwt.size() - 7, 7, kStatus) == 0) {
+        return lwt.substr(0, lwt.size() - 7) + "/operator";
+    }
+    return m_mqttConfig.mqttClientId + "/operator";
+}
+
+void MqttManager::publishOperator(const std::string& operatorName) {
+    const std::string &name = operatorName.empty() ? "Unknown" : operatorName;
+    publish(operatorTopic(), name, 1, true);
+}
+
 void MqttManager::publishHomeKeyTap(const std::vector<uint8_t>& issuerId, const std::vector<uint8_t>& readerId) {
     const std::string issuerHex = fmt::format("{:02X}", fmt::join(issuerId, ""));
     JsonBuilder obj = JsonBuilder::object();
@@ -495,6 +514,7 @@ void MqttManager::publishHomeKeyTap(const std::vector<uint8_t>& issuerId, const 
         obj.addString("operator", operatorName);
     }
     publish(m_mqttConfig.hkTopic, obj.toStringUnformatted());
+    publishOperator(operatorName);
 }
 
 /**
@@ -510,6 +530,21 @@ void MqttManager::publishKeypadAuth(uint16_t accessCodeId) {
         obj.addString("operator", operatorName);
     }
     publish(m_mqttConfig.hkTopic, obj.toStringUnformatted());
+    publishOperator(operatorName);
+}
+
+/**
+ * @brief Publish a keypad clear-key event (`method: clear`) to the Home Key MQTT topic.
+ *
+ * Fired when '*' is pressed with an empty code buffer so Home Assistant can
+ * treat it like the Zigbee garage close button.
+ */
+void MqttManager::publishKeypadClear() {
+    const std::string payload = JsonBuilder::object()
+        .addString("method", "clear")
+        .addBool("homekey", false)
+        .toStringUnformatted();
+    publish(m_mqttConfig.hkTopic, payload);
 }
 
 /**
@@ -579,7 +614,7 @@ void MqttManager::publishHassDiscovery() {
     std::string unlockingStr = std::to_string(LockManager::UNLOCKING);
     std::string jammedStr = std::to_string(LockManager::JAMMED);
 
-    auto publishConfig = [&](const char* name, const std::string& topicSuffix, auto fillPayload) {
+    auto publishConfig = [&](const char* name, const std::string& uniqueId, const std::string& topicSuffix, auto fillPayload) {
         JsonBuilder payload = JsonBuilder::object();
         if (!payload) {
             ESP_LOGE(TAG, "Failed to allocate payload JSON object (OOM)");
@@ -587,7 +622,7 @@ void MqttManager::publishHassDiscovery() {
         }
 
         payload.addString("name", name);
-        payload.addString("unique_id", deviceID.c_str());
+        payload.addString("unique_id", uniqueId.c_str());
         payload.addItem("device", JsonGuard(cJSON_Duplicate(device.get(), true)));
 
         fillPayload(payload);
@@ -597,8 +632,8 @@ void MqttManager::publishHassDiscovery() {
         publish(topic, payloadStr, 1, true);
     };
 
-    // Publish Lock config
-    publishConfig("Lock", "lock/" + m_mqttConfig.mqttClientId + "/lock/config", [&](JsonBuilder& p) {
+    // Publish Lock config (unique_id stays mqttClientId-compatible deviceID for existing HA entity)
+    publishConfig("Lock", deviceID, "lock/" + m_mqttConfig.mqttClientId + "/lock/config", [&](JsonBuilder& p) {
         p.addString("state_topic", m_mqttConfig.lockStateTopic.c_str());
         p.addString("command_topic", m_mqttConfig.lockTStateCmd.c_str());
         p.addString("payload_lock", lockedStr.c_str());
@@ -611,8 +646,18 @@ void MqttManager::publishHassDiscovery() {
         p.addString("availability_topic", m_mqttConfig.lwtTopic.c_str());
     });
 
-    // Publish HomeKey Issuer config (person)
-    publishConfig("HomeKey Issuer", "tag/" + m_mqttConfig.mqttClientId + "/hk_issuer/config", [&](JsonBuilder& p) {
+    // Last authenticated person / PIN name (from on-device identity names)
+    const std::string operatorUniqueId = m_mqttConfig.mqttClientId + "_operator";
+    const std::string operatorStateTopic = operatorTopic();
+    publishConfig("Operator", operatorUniqueId, "sensor/" + m_mqttConfig.mqttClientId + "/operator/config", [&](JsonBuilder& p) {
+        p.addString("state_topic", operatorStateTopic.c_str());
+        p.addString("availability_topic", m_mqttConfig.lwtTopic.c_str());
+        p.addString("icon", "mdi:account-key");
+        p.addString("entity_category", "diagnostic");
+    });
+    // Publish HomeKey Issuer config (person id)
+    publishConfig("HomeKey Issuer", m_mqttConfig.mqttClientId + "_hk_issuer",
+                  "tag/" + m_mqttConfig.mqttClientId + "/hk_issuer/config", [&](JsonBuilder& p) {
         p.addString("topic", m_mqttConfig.hkTopic.c_str());
         p.addString("value_template", "{{ value_json.issuerId }}");
     });
@@ -622,7 +667,8 @@ void MqttManager::publishHassDiscovery() {
 
     // Publish NFC Tag config (conditional)
     if (!m_mqttConfig.nfcTagNoPublish) {
-        publishConfig("NFC Tag", "tag/" + m_mqttConfig.mqttClientId + "/rfid/config", [&](JsonBuilder& p) {
+        publishConfig("NFC Tag", m_mqttConfig.mqttClientId + "_rfid",
+                      "tag/" + m_mqttConfig.mqttClientId + "/rfid/config", [&](JsonBuilder& p) {
             p.addString("topic", m_mqttConfig.hkTopic.c_str());
             p.addString("value_template", "{{ value_json.uid }}");
         });

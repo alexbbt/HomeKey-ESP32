@@ -174,6 +174,11 @@ void KeypadManager::handle_key_press(char key) {
     switch (key) {
         case KEY_CLEAR:
             ESP_LOGI(TAG, "Clear key pressed.");
+            // Empty buffer + '*' is an intentional action (close door via MQTT/HA).
+            // Digits present → typo correction only.
+            if (code_buffer.empty()) {
+                AppEventLoop::publish(KEYPAD_EVENT, KEYPAD_CLEAR_PRESSED, nullptr, 0);
+            }
             clear_buffer();
             break;
 
@@ -207,12 +212,30 @@ void KeypadManager::keyboard_cb_wrapper(keyboard_btn_handle_t handle, keyboard_b
         return;
     }
 
+    if (report.key_pressed_num > 1) {
+        ESP_LOGW(instance->TAG,
+                 "Multi-key report (%u keys) — possible short, ghosting, or floating columns",
+                 report.key_pressed_num);
+        for (uint8_t i = 0; i < report.key_pressed_num; i++) {
+            uint8_t o = report.key_data[i].output_index;
+            uint8_t c = report.key_data[i].input_index;
+            int row_gpio = (o < instance->out_gpios.size()) ? instance->out_gpios[o] : -1;
+            int col_gpio = (c < instance->in_gpios.size()) ? instance->in_gpios[c] : -1;
+            ESP_LOGW(instance->TAG, "  ghost[%u]: rowGPIO=%d colGPIO=%d (r%u/c%u)",
+                     i, row_gpio, col_gpio, o, c);
+        }
+    }
+
     uint8_t out_idx = report.key_data[0].output_index;
     uint8_t in_idx = report.key_data[0].input_index;
     if (out_idx >= instance->keymap_rows || in_idx >= instance->keymap_cols) {
         return;
     }
     char key_pressed = instance->active_keymap[out_idx * instance->keymap_cols + in_idx];
+    int row_gpio = (out_idx < instance->out_gpios.size()) ? instance->out_gpios[out_idx] : -1;
+    int col_gpio = (in_idx < instance->in_gpios.size()) ? instance->in_gpios[in_idx] : -1;
+    ESP_LOGI(instance->TAG, "Key '%c' rowGPIO=%d colGPIO=%d (r%u/c%u)",
+             key_pressed ? key_pressed : '?', row_gpio, col_gpio, out_idx, in_idx);
 
     instance->handle_key_press(key_pressed);
 }
