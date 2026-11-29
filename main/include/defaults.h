@@ -111,6 +111,13 @@
 #define NEOPIXEL_IDLE_R 0 // Color value for Red - Idle / online indicator
 #define NEOPIXEL_IDLE_G 0 // Color value for Green - Idle / online indicator
 #define NEOPIXEL_IDLE_B 255 // Color value for Blue - Idle / online indicator
+#define NEOPIXEL_STATUS_AMBER_R 255 // Boot / linking / services-pending amber
+#define NEOPIXEL_STATUS_AMBER_G 160
+#define NEOPIXEL_STATUS_AMBER_B 0
+#define NEOPIXEL_STATUS_SETUP_R 255 // Captive-portal / setup AP magenta
+#define NEOPIXEL_STATUS_SETUP_G 0
+#define NEOPIXEL_STATUS_SETUP_B 180
+#define NEOPIXEL_STATUS_FLASH_MS 500 // Flash period for NoLink / SetupAP
 #define NEOPIXEL_KEYPRESS_DIP_ENABLED true // Briefly dim idle NeoPixel when a keypad key is pressed
 #define NEOPIXEL_KEYPRESS_DIP_PERCENT 50 // Dim idle NeoPixel to this % while a key is acknowledged (1-100)
 #define NEOPIXEL_KEYPRESS_DIP_MS 120 // How long the keypress dip stays dim before restoring idle

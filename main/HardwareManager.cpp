@@ -2,6 +2,7 @@
 #include "LockManager.hpp"
 #include "Pixel.h"
 #include "config.hpp"
+#include "defaults.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
 #include "eventStructs.hpp"
@@ -10,8 +11,12 @@
 #include "hal/gpio_ll.h"
 #include "soc/gpio_num.h"
 #include "SharedLed.hpp"
+#include "WiFi.h"
+#include <alpaca/alpaca.h>
+#include <span>
 
 const char* HardwareManager::TAG = "HardwareManager";
+HardwareManager* HardwareManager::s_instance = nullptr;
 
 const std::array<const char*, 6> pixelTypeMap = { "RGB", "RBG", "BRG", "BGR", "GBR", "GRB" };
 
@@ -265,7 +270,6 @@ void HardwareManager::begin() {
             pixelTypeIndex = 5; // GRB
         }
         m_pixel = new Pixel(m_miscConfig.nfcNeopixelPin, pixelTypeMap[pixelTypeIndex]);
-        setIdlePixel(); // Solid idle / online indicator
         ESP_LOGI(TAG, "NeoPixel initialized on pin %d with type %s.", m_miscConfig.nfcNeopixelPin, pixelTypeMap[pixelTypeIndex]);
     } else {
         ESP_LOGI(TAG, "NeoPixel disabled, no pin configured.");
@@ -279,6 +283,7 @@ void HardwareManager::begin() {
     m_pixelF_context = {this, TimerSources::PIXEL_F};
     m_pixelTagEvent_context = {this, TimerSources::PIXEL_TAG_EVENT};
     m_pixelKeypress_context = {this, TimerSources::PIXEL_KEYPRESS};
+    m_pixelStatusFlash_context = {this, TimerSources::PIXEL_STATUS_FLASH};
     m_altAction_context = {this, TimerSources::ALT_GPIO};
     m_altActionInit_context = {this, TimerSources::ALT_GPIO_INIT};
 
@@ -338,6 +343,14 @@ void HardwareManager::begin() {
             .skip_unhandled_events = false
     };
 
+    const esp_timer_create_args_t pixelStatusFlash_timer_args = {
+            .callback = &handleTimer,
+            .arg = (void*) &m_pixelStatusFlash_context,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "pixelStatusFlashTimer",
+            .skip_unhandled_events = false
+    };
+
     const esp_timer_create_args_t altAction_timer_args = {
             .callback = &handleTimer,
             .arg = (void*) &m_altAction_context,
@@ -369,11 +382,18 @@ void HardwareManager::begin() {
     create_timer(pixelF_timer_args, m_pixelFailTimer, "pixelFailTimer");
     create_timer(pixelTagEvent_timer_args, m_pixelTagEventTimer, "pixelTagEventTimer");
     create_timer(pixelKeypress_timer_args, m_pixelKeypressTimer, "pixelKeypressTimer");
+    create_timer(pixelStatusFlash_timer_args, m_pixelStatusFlashTimer, "pixelStatusFlashTimer");
     create_timer(altAction_timer_args, m_altActionTimer, "altActionTimer");
     create_timer(altActionInit_timer_args, m_altActionInitTimer, "altActionInitTimer");
 
     m_hwEventQueue = xQueueCreate(10, sizeof(HwEvent));
     xTaskCreateUniversal(hwEventTaskEntry, "hw_event_task", 3580, this, 3, &m_hwEventTaskHandle, 1);
+
+    s_instance = this;
+    subscribeConnectivityEvents();
+    // Boot starts with no link — flash amber until Wi-Fi/ETH gets an IP.
+    setConnectivityStatus(ConnectivityStatus::NoLink);
+
     ESP_LOGI(TAG, "Hardware initialization complete.");
 }
 
@@ -449,8 +469,19 @@ void HardwareManager::handleTimer(void* arg){
     case TimerSources::PIXEL_F:
     case TimerSources::PIXEL_TAG_EVENT:
     case TimerSources::PIXEL_KEYPRESS:
-      i->setIdlePixel();
+      i->restoreStatusPixel();
       ESP_LOGD(TAG, "PIXEL");
+      break;
+    case TimerSources::PIXEL_STATUS_FLASH:
+      if (i->m_pixel == nullptr) break;
+      i->m_statusFlashOn = !i->m_statusFlashOn;
+      if (i->m_statusFlashOn) {
+        uint8_t r = 0, g = 0, b = 0;
+        i->statusRgb(r, g, b);
+        i->m_pixel->set(i->m_pixel->RGB(r, g, b));
+      } else {
+        i->m_pixel->off();
+      }
       break;
     case TimerSources::ALT_GPIO:
       if(live(i->pinAllocations.at(ALT_ACTION))) i->pinAllocations.at(ALT_ACTION).value().set_level(!i->m_miscConfig.hkAltActionGpioState);
@@ -634,6 +665,183 @@ void HardwareManager::setIdlePixel() {
     m_pixel->set(m_pixel->RGB(r, g, b));
 }
 
+void HardwareManager::statusRgb(uint8_t& r, uint8_t& g, uint8_t& b) const {
+    switch (m_connectivityStatus) {
+        case ConnectivityStatus::Ready: {
+            auto color = m_miscConfig.neopixelIdleColor;
+            r = color.at(espConfig::actions_config_t::colorMap::R);
+            g = color.at(espConfig::actions_config_t::colorMap::G);
+            b = color.at(espConfig::actions_config_t::colorMap::B);
+            break;
+        }
+        case ConnectivityStatus::SetupAP:
+            r = NEOPIXEL_STATUS_SETUP_R;
+            g = NEOPIXEL_STATUS_SETUP_G;
+            b = NEOPIXEL_STATUS_SETUP_B;
+            break;
+        case ConnectivityStatus::NoLink:
+        case ConnectivityStatus::HasIp:
+        default:
+            r = NEOPIXEL_STATUS_AMBER_R;
+            g = NEOPIXEL_STATUS_AMBER_G;
+            b = NEOPIXEL_STATUS_AMBER_B;
+            break;
+    }
+}
+
+void HardwareManager::restoreStatusPixel() {
+    applyConnectivityPixel(true);
+}
+
+void HardwareManager::startStatusFlash() {
+    if (m_pixelStatusFlashTimer == nullptr) {
+        return;
+    }
+    m_statusFlashOn = true;
+    if (esp_timer_is_active(m_pixelStatusFlashTimer)) {
+        esp_timer_stop(m_pixelStatusFlashTimer);
+    }
+    esp_timer_start_periodic(m_pixelStatusFlashTimer,
+                             static_cast<uint64_t>(NEOPIXEL_STATUS_FLASH_MS) * 1000);
+}
+
+void HardwareManager::stopStatusFlash() {
+    if (m_pixelStatusFlashTimer && esp_timer_is_active(m_pixelStatusFlashTimer)) {
+        esp_timer_stop(m_pixelStatusFlashTimer);
+    }
+    m_statusFlashOn = true;
+}
+
+void HardwareManager::applyConnectivityPixel(bool allow_interrupt_auth) {
+    if (m_pixel == nullptr) {
+        return;
+    }
+    if (!allow_interrupt_auth && authPixelFeedbackActive()) {
+        return;
+    }
+    const bool flash = (m_connectivityStatus == ConnectivityStatus::NoLink ||
+                        m_connectivityStatus == ConnectivityStatus::SetupAP);
+    if (flash) {
+        startStatusFlash();
+        uint8_t r = 0, g = 0, b = 0;
+        statusRgb(r, g, b);
+        m_pixel->set(m_pixel->RGB(r, g, b));
+        return;
+    }
+    stopStatusFlash();
+    if (m_connectivityStatus == ConnectivityStatus::Ready) {
+        setIdlePixel();
+        return;
+    }
+    // HasIp — solid amber
+    uint8_t r = 0, g = 0, b = 0;
+    statusRgb(r, g, b);
+    m_pixel->set(m_pixel->RGB(r, g, b));
+}
+
+void HardwareManager::setConnectivityStatus(ConnectivityStatus status) {
+    if (m_connectivityStatus == status) {
+        // Still refresh pixel in case we were mid-auth overlay when status re-asserted.
+        applyConnectivityPixel(false);
+        return;
+    }
+    ESP_LOGI(TAG, "Connectivity status %u -> %u",
+             static_cast<unsigned>(m_connectivityStatus), static_cast<unsigned>(status));
+    m_connectivityStatus = status;
+    applyConnectivityPixel(false);
+}
+
+void HardwareManager::recomputeConnectivityStatus() {
+    if (m_setupAp) {
+        setConnectivityStatus(ConnectivityStatus::SetupAP);
+        return;
+    }
+    const bool hasIp = m_wifiHasIp || m_ethHasIp;
+    if (!hasIp) {
+        setConnectivityStatus(ConnectivityStatus::NoLink);
+        return;
+    }
+    if (!m_mqttReady) {
+        setConnectivityStatus(ConnectivityStatus::HasIp);
+        return;
+    }
+    setConnectivityStatus(ConnectivityStatus::Ready);
+}
+
+void HardwareManager::subscribeConnectivityEvents() {
+    m_eth_got_ip = AppEventLoop::subscribe(ETH_APP_EVENT, ETH_GOT_IP, [&](const uint8_t* data, size_t size) {
+        (void)data;
+        (void)size;
+        m_ethHasIp = true;
+        recomputeConnectivityStatus();
+    });
+    m_eth_lost_ip = AppEventLoop::subscribe(ETH_APP_EVENT, ETH_LOST_IP, [&](const uint8_t* data, size_t size) {
+        (void)data;
+        (void)size;
+        m_ethHasIp = false;
+        recomputeConnectivityStatus();
+    });
+    m_eth_disconnected = AppEventLoop::subscribe(ETH_APP_EVENT, ETH_DISCONNECTED, [&](const uint8_t* data, size_t size) {
+        (void)data;
+        (void)size;
+        m_ethHasIp = false;
+        recomputeConnectivityStatus();
+    });
+    // ETH_STOPPED is also a hard loss of L2 — treat like disconnect for the pixel.
+    m_eth_stopped = AppEventLoop::subscribe(ETH_APP_EVENT, ETH_STOPPED, [&](const uint8_t* data, size_t size) {
+        (void)data;
+        (void)size;
+        m_ethHasIp = false;
+        recomputeConnectivityStatus();
+    });
+    m_wifi_got_ip = AppEventLoop::subscribe(WIFI_APP_EVENT, WIFI_GOT_IP, [&](const uint8_t* data, size_t size) {
+        (void)data;
+        (void)size;
+        m_wifiHasIp = true;
+        recomputeConnectivityStatus();
+    });
+    m_wifi_lost_ip = AppEventLoop::subscribe(WIFI_APP_EVENT, WIFI_LOST_IP, [&](const uint8_t* data, size_t size) {
+        (void)data;
+        (void)size;
+        m_wifiHasIp = false;
+        recomputeConnectivityStatus();
+    });
+    m_wifi_setup_ap = AppEventLoop::subscribe(WIFI_APP_EVENT, WIFI_SETUP_AP_STARTED, [&](const uint8_t* data, size_t size) {
+        (void)data;
+        (void)size;
+        m_setupAp = true;
+        recomputeConnectivityStatus();
+    });
+    m_mqtt_status = AppEventLoop::subscribe(MQTT_EVENT, MQTT_STATUS_CHANGED, [&](const uint8_t* data, size_t size) {
+        if (size == 0 || data == nullptr) return;
+        std::span<const uint8_t> payload(data, size);
+        std::error_code ec;
+        EventMqttStatus s = alpaca::deserialize<EventMqttStatus>(payload, ec);
+        if (ec) {
+            ESP_LOGE(TAG, "Failed to deserialize MQTT status: %s", ec.message().c_str());
+            return;
+        }
+        m_mqttReady = s.connected;
+        recomputeConnectivityStatus();
+    });
+
+    WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info) {
+        (void)info;
+        switch (event) {
+            case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+            case ARDUINO_EVENT_WIFI_STA_GOT_IP6:
+                AppEventLoop::publish(WIFI_APP_EVENT, WIFI_GOT_IP, nullptr, 0);
+                break;
+            case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+            case ARDUINO_EVENT_WIFI_STA_STOP:
+                AppEventLoop::publish(WIFI_APP_EVENT, WIFI_LOST_IP, nullptr, 0);
+                break;
+            default:
+                break;
+        }
+    });
+}
+
 bool HardwareManager::authPixelFeedbackActive() const {
     return (m_pixelSuccessTimer && esp_timer_is_active(m_pixelSuccessTimer)) ||
            (m_pixelFailTimer && esp_timer_is_active(m_pixelFailTimer)) ||
@@ -644,10 +852,13 @@ void HardwareManager::showKeypressDip() {
     if (!m_miscConfig.neopixelKeypressDipEnabled || m_pixel == nullptr || authPixelFeedbackActive()) {
         return;
     }
-    auto color = m_miscConfig.neopixelIdleColor;
-    const uint8_t r = color[espConfig::actions_config_t::colorMap::R];
-    const uint8_t g = color[espConfig::actions_config_t::colorMap::G];
-    const uint8_t b = color[espConfig::actions_config_t::colorMap::B];
+    // Don't fight the connectivity flash pattern.
+    if (m_connectivityStatus == ConnectivityStatus::NoLink ||
+        m_connectivityStatus == ConnectivityStatus::SetupAP) {
+        return;
+    }
+    uint8_t r = 0, g = 0, b = 0;
+    statusRgb(r, g, b);
     if (r == 0 && g == 0 && b == 0) {
         return;
     }

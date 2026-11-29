@@ -24,6 +24,17 @@ namespace espConfig { struct actions_config_t; }
 class HardwareManager {
 public:
     /**
+     * Connectivity ladder shown on the NeoPixel until auth overlays run.
+     * NoLink: flash amber; HasIp: solid amber; Ready: idle blue; SetupAP: flash magenta.
+     */
+    enum class ConnectivityStatus : uint8_t {
+        NoLink = 0,
+        HasIp = 1,
+        Ready = 2,
+        SetupAP = 3,
+    };
+
+    /**
      * @brief Constructs the HardwareManager.
      * @param configManager Reference to the application configuration manager.
      */
@@ -87,6 +98,7 @@ private:
       PIXEL_F,
       PIXEL_TAG_EVENT,
       PIXEL_KEYPRESS,
+      PIXEL_STATUS_FLASH,
       ALT_GPIO,
       ALT_GPIO_INIT
     };
@@ -102,8 +114,16 @@ private:
     void runFeedbackSequence(HwEventType type);
     void applyLockState(int state);
     void setIdlePixel();
+    void restoreStatusPixel();
+    void applyConnectivityPixel(bool allow_interrupt_auth = false);
+    void recomputeConnectivityStatus();
+    void setConnectivityStatus(ConnectivityStatus status);
+    void startStatusFlash();
+    void stopStatusFlash();
+    void statusRgb(uint8_t& r, uint8_t& g, uint8_t& b) const;
     void showKeypressDip();
     bool authPixelFeedbackActive() const;
+    void subscribeConnectivityEvents();
 
     static void initiator_task_entry(void* arg);
     void initiator_task();
@@ -123,6 +143,7 @@ private:
     esp_timer_handle_t m_pixelFailTimer;
     esp_timer_handle_t m_pixelTagEventTimer;
     esp_timer_handle_t m_pixelKeypressTimer = nullptr;
+    esp_timer_handle_t m_pixelStatusFlashTimer = nullptr;
     esp_timer_handle_t m_altActionTimer;
     esp_timer_handle_t m_altActionInitTimer;
 
@@ -134,6 +155,13 @@ private:
 
     bool m_altActionArmed = false;
 
+    ConnectivityStatus m_connectivityStatus = ConnectivityStatus::NoLink;
+    bool m_wifiHasIp = false;
+    bool m_ethHasIp = false;
+    bool m_mqttReady = false; // connected, or MQTT not configured
+    bool m_setupAp = false;
+    bool m_statusFlashOn = true;
+
     // Timer contexts (non-static to handle re-initialization correctly)
     TimerContext m_gpioS_context;
     TimerContext m_gpioF_context;
@@ -142,16 +170,26 @@ private:
     TimerContext m_pixelF_context;
     TimerContext m_pixelTagEvent_context;
     TimerContext m_pixelKeypress_context;
+    TimerContext m_pixelStatusFlash_context;
     TimerContext m_altAction_context;
     TimerContext m_altActionInit_context;
 
     static const char* TAG;
+    static HardwareManager* s_instance;
 
     AppEventLoop::SubscriptionHandle m_hardware_action_event;
     AppEventLoop::SubscriptionHandle m_nfc_event;
     AppEventLoop::SubscriptionHandle m_auth_feedback_event;
     AppEventLoop::SubscriptionHandle m_keypress_event;
     AppEventLoop::SubscriptionHandle m_gpio_pin_event;
+    AppEventLoop::SubscriptionHandle m_eth_got_ip;
+    AppEventLoop::SubscriptionHandle m_eth_lost_ip;
+    AppEventLoop::SubscriptionHandle m_eth_disconnected;
+    AppEventLoop::SubscriptionHandle m_eth_stopped;
+    AppEventLoop::SubscriptionHandle m_wifi_got_ip;
+    AppEventLoop::SubscriptionHandle m_wifi_lost_ip;
+    AppEventLoop::SubscriptionHandle m_wifi_setup_ap;
+    AppEventLoop::SubscriptionHandle m_mqtt_status;
 
     enum PinFunctions {
       ACTION,

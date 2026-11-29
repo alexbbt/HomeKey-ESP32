@@ -43,6 +43,14 @@ enum {
     ETH_STOPPED,
 };
 
+// WIFI_EVENT is taken by esp_wifi; APP_ prefix mirrors ETH_APP_EVENT.
+ESP_EVENT_DECLARE_BASE(WIFI_APP_EVENT);
+enum {
+    WIFI_GOT_IP,
+    WIFI_LOST_IP,
+    WIFI_SETUP_AP_STARTED, // captive portal softAP is up
+};
+
 ESP_EVENT_DECLARE_BASE(KEYPAD_EVENT);
 enum {
     KEYPAD_CODE_ENTERED,

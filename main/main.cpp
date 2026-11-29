@@ -24,6 +24,8 @@
 #include "WebSocketLogSinker.h"
 #include "lwip/inet.h"
 #include "nvs_flash.h"
+#include "app_events.hpp"
+#include "app_event_loop.hpp"
 
 std::unique_ptr<LockManager> lockManager;
 NvsCredentialStore readerDataManager;
@@ -82,7 +84,8 @@ std::function<void(int)> lambda = [](int status) {
     esp_read_mac(mac, ESP_MAC_BT);
     const std::string macStr = fmt::format("HK_{:02X}{:02X}{:02X}{:02X}", mac[2], mac[3], mac[4], mac[5]);
     auto misc = configManager.getConfig<espConfig::misc_config_t>();
-    WiFi.softAP(macStr.c_str(), misc.accessPointPassword.c_str(), 11, false, 2, false, WIFI_AUTH_WPA2_WPA3_PSK, WIFI_CIPHER_TYPE_AES_CMAC128); 
+    WiFi.softAP(macStr.c_str(), misc.accessPointPassword.c_str(), 11, false, 2, false, WIFI_AUTH_WPA2_WPA3_PSK, WIFI_CIPHER_TYPE_AES_CMAC128);
+    AppEventLoop::publish(WIFI_APP_EVENT, WIFI_SETUP_AP_STARTED, nullptr, 0);
     start_captive_portal();
     webServerManager.begin();
     while(true){

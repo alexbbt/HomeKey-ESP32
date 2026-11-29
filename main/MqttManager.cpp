@@ -76,8 +76,12 @@ void MqttManager::end() {
 bool MqttManager::begin(std::string deviceID) {
     if (m_mqttConfig.mqttBroker.empty() || m_mqttConfig.mqttBroker == "0.0.0.0") {
         ESP_LOGW(TAG, "MQTT broker host is not configured. MQTT client will not start.");
+        // Not configured → not a readiness blocker (pixel may go Ready on IP alone).
+        publishMqttStatus(true, MqttErrorCode::NONE, "MQTT not configured");
         return false;
     }
+    // Broker configured but not connected yet — HasIp / solid amber until CONNECTED.
+    publishMqttStatus(false, MqttErrorCode::NONE, "connecting");
 
     m_lock_state_changed = AppEventLoop::subscribe(LOCK_EVENT, LOCK_STATE_CHANGED, [&](const uint8_t* data, size_t size){
       if(size == 0 || data == nullptr) return;
@@ -763,5 +767,10 @@ bool MqttManager::isConnected() const {
 void MqttManager::publishMqttStatus(bool connected, MqttErrorCode errorCode, const std::string& errorMessage) {
     m_lastErrorCode = errorCode;
     m_lastErrorMessage = errorMessage;
+    m_isConnected = connected;
     ESP_LOGD(TAG, "Updated MQTT status: connected=%s, errorCode=%d", connected ? "true" : "false", static_cast<uint8_t>(errorCode));
+    EventMqttStatus status{.connected = connected, .errorCode = errorCode, .errorMessage = errorMessage};
+    std::vector<uint8_t> payload;
+    alpaca::serialize(status, payload);
+    AppEventLoop::publish(MQTT_EVENT, MQTT_STATUS_CHANGED, payload.data(), payload.size());
 }
