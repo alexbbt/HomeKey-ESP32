@@ -1,10 +1,11 @@
 #include <pins_arduino.h>
 
 // NFC Module Pins
-#define SS_PIN SS // Slave Select Pin for SPI communication
-#define MISO_PIN MISO // Master In, Slave Out Pin for SPI communication
-#define MOSI_PIN MOSI // Master Out, Slave In Pin for SPI communication
-#define SCK_PIN SCK // Serial Clock Pin for SPI communication
+// wESP32 PN532 SPI (MISO on 34 is fine — input-only; GPIO 32 used for keypad C3)
+#define SS_PIN 5 // Slave Select Pin for SPI communication
+#define SCK_PIN 18 // Serial Clock Pin for SPI communication
+#define MISO_PIN 34 // Master In, Slave Out Pin for SPI communication
+#define MOSI_PIN 23 // Master Out, Slave In Pin for SPI communication
 
 // MQTT Broker Settings
 #define MQTT_HOST "" //IP adress of mqtt broker
@@ -92,7 +93,7 @@
 #define ETH_SPI_CONF_PIN_MOSI 255 // Master Out, Slave In Pin
 
 // Actions
-#define NFC_NEOPIXEL_PIN 255 // GPIO Pin used for NeoPixel
+#define NFC_NEOPIXEL_PIN 15 // GPIO Pin used for NeoPixel (wESP32 header 17; avoid using 15 as a keypad column — strapping)
 // 0="RGB", 1="RBG", 2="BRG", 3="BGR", 4="GBR", 5="GRB"
 #define NEOPIXEL_TYPE 5 // NeoPixel Type
 #define NEOPIXEL_SUCCESS_R 0 // Color value for Red - Success HK Auth
@@ -145,8 +146,10 @@
 // Keypad
 #define KEYPAD_ENABLED false // Enable the matrix keypad and the HomeKit Access Code service
 #define KEYPAD_LAYOUT 0 // Keymap layout: 0 = 5x3 (1-9, *, 0, # + doorbell row), 1 = 4x4 (1-9, *, 0, #, A-D)
-#define KEYPAD_OUTPUT_GPIOS {39, 40, 41, 42, 45} // Keypad matrix output (row) pins
-#define KEYPAD_INPUT_GPIOS {46, 47, 48, 255} // Keypad matrix input (column) pins (255 = unused)
+// wESP32 keypad: rows on output-capable pins; columns must have internal pulls
+// (do NOT use 34-39 — input-only, no pulls → ghosting / double presses).
+#define KEYPAD_OUTPUT_GPIOS {4, 13, 14, 33, 255} // Keypad matrix output (row) pins R1-R4
+#define KEYPAD_INPUT_GPIOS {2, 12, 32, 255} // Keypad matrix input (column) pins C1-C3 (255 = unused); not 15 (strap)
 #define KEYPAD_ACTIVE_LEVEL 1 // Active level of the keypad input pins
 #define KEYPAD_DEBOUNCE_TICKS 8 // Keypad debounce time in scan ticks
 #define KEYPAD_DOORBELL_KEY 0 // Doorbell key: 0 = layout default ('&' on 5x3, 'A' on 4x4), 'A'-'D' on 4x4, 255 = disabled

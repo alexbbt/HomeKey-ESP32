@@ -95,7 +95,10 @@ inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
         switch (array_index) {
           case 0: role = GPIOAllocator::PinRole::SpiCs;   break; // SS / SDA
           case 1: role = GPIOAllocator::PinRole::SpiSck;  break; // SCK / SCL
-          case 2: role = GPIOAllocator::PinRole::SpiMiso; break;
+          case 2: // MISO is input-only capable on ESP32 (e.g. GPIO34–39)
+            role = GPIOAllocator::PinRole::SpiMiso;
+            output_capable = false;
+            break;
           case 3: role = GPIOAllocator::PinRole::SpiMosi; break;
         }
       }
